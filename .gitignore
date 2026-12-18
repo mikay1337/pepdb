@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/consumer-build/
+/consumer-build-*/
+/.vs/
+/out/
+*.user

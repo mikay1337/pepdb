@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }} / ${{ matrix.shared == 'ON' && 'shared' || 'static' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        shared: [OFF, ON]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure pinned raw_pdb sources are present
+        shell: bash
+        run: |
+          if [ ! -f third_party/raw_pdb/src/PDB.cpp ]; then
+            rm -rf third_party/raw_pdb
+            git clone --no-checkout https://github.com/MolecularMatters/raw_pdb third_party/raw_pdb
+            git -C third_party/raw_pdb checkout 43cc59b7037238ad84e1d5abe10711a06d998fa0
+          fi
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+          -DPEPDB_BUILD_TESTS=ON
+          -DPEPDB_BUILD_FUZZERS=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Install
+        run: cmake --install build --config Release --prefix "${{ runner.temp }}/pepdb-install"
+
+      - name: Configure consumer example against installed packages
+        env:
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/pepdb-install
+        run: cmake -S examples/basic -B consumer-build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build consumer example
+        run: cmake --build consumer-build --config Release --parallel
+
+  fuzz-smoke:
+    name: ubuntu-latest / clang fuzz smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure pinned raw_pdb sources are present
+        shell: bash
+        run: |
+          if [ ! -f third_party/raw_pdb/src/PDB.cpp ]; then
+            rm -rf third_party/raw_pdb
+            git clone --no-checkout https://github.com/MolecularMatters/raw_pdb third_party/raw_pdb
+            git -C third_party/raw_pdb checkout 43cc59b7037238ad84e1d5abe10711a06d998fa0
+          fi
+
+      - name: Install Clang
+        run: sudo apt-get update -qq && sudo apt-get install -y clang
+
+      - name: Configure fuzzers
+        env:
+          CC: clang
+          CXX: clang++
+        run: >
+          cmake -S . -B build-fuzz -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DPEPDB_BUILD_TESTS=OFF
+          -DPEPDB_BUILD_FUZZERS=ON
+
+      - name: Build fuzzers
+        run: cmake --build build-fuzz --parallel
+
+      - name: Fuzz PE parser (smoke)
+        run: ./build-fuzz/bin/fuzz_pe -max_total_time=20 -print_final_stats=1
+
+      - name: Fuzz PDB parser (smoke)
+        run: ./build-fuzz/bin/fuzz_pdb -max_total_time=20 -print_final_stats=1
